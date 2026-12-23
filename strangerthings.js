@@ -1,7 +1,8 @@
 // ============================================================
-// Stranger Things fan mod for Sandboxels - v1
+// Stranger Things fan mod for Sandboxels - v2
 // Everything is in the "stranger things" category.
-// Quick start: draw a floor, then place one "hawkins_battle" pixel.
+// Quick start: draw a wall floor, then place one "hawkins_battle" pixel above it.
+// The battle comes in 5 waves, ending with the bosses.
 // ============================================================
 (function () {
 
@@ -9,11 +10,13 @@
 var S = {
     hpScale: 1,          // multiply everyone's health
     damageScale: 1,      // multiply all damage
-    maxMonsters: 35,     // gates stop spawning above this
-    maxGates: 4,         // Vecna can't open more than this
-    gateSpawnTime: 180,  // ticks between monsters from a gate
+    maxMonsters: 12,     // gates stop spawning above this
+    maxGates: 2,         // Vecna can't open more than this
+    gateSpawnTime: 260,  // ticks between monsters from a gate
     curseTime: 100,      // ticks before Vecna's curse kills
-    vineReach: 14        // how far vines creep from their source
+    vineReach: 6,        // how far vines creep from their source
+    maxGlow: 45,         // small sparkles allowed on screen (big moves always show)
+    heroHeal: 0.2        // how much health heroes get back between waves
 };
 
 var CAT = "stranger things";
@@ -21,6 +24,7 @@ var STILL = ["XX|XX|XX", "XX|XX|XX", "XX|XX|XX"];
 var AROUND = [[-1,-1],[0,-1],[1,-1],[-1,0],[1,0],[-1,1],[0,1],[1,1]];
 var HOT = { fire:1, lava:1, magma:1, plasma:1, cold_fire:1 };
 var DEFS = {};           // every character, filled by addChar
+var holders = new WeakMap(); // who is lifting whom
 var minds = new WeakMap(); // who each character is currently targeting
 
 // ---------------- small helpers ----------------
@@ -50,31 +54,51 @@ var GLOW = {
     red:     ["rgb(255,40,40)","rgb(190,10,20)","rgb(255,110,80)"],
     fire:    ["rgb(255,140,20)","rgb(255,200,60)","rgb(255,80,10)"],
     music:   ["rgb(255,60,200)","rgb(80,230,255)","rgb(255,240,90)"],
-    shadow:  ["rgb(28,24,38)","rgb(48,40,62)","rgb(14,12,20)"],
+    shadow:  ["rgb(120,80,190)","rgb(80,55,140)","rgb(60,40,105)"],
     hit:     ["rgb(255,255,255)","rgb(255,210,160)"],
     heal:    ["rgb(130,255,150)","rgb(210,255,210)"]
 };
-function glow(kind, x, y, life) {
-    x = Math.round(x); y = Math.round(y);
-    var p = make("st_fx", x, y);
-    if (p) { p.color = pick(GLOW[kind]); p.stLife = life || 6; }
-}
-function ring(kind, x, y, r, life) {
-    for (var a = 0; a < 6.28; a += 1 / Math.max(r, 1)) { glow(kind, x + Math.cos(a)*r, y + Math.sin(a)*r, life); }
+var glows = 0; // sparkles on screen, recounted every tick
+function glow(kind, x, y, life, big) {
+    if (!big && glows > S.maxGlow) { return; }
+    var p = make("st_fx", Math.round(x), Math.round(y));
+    if (p) { p.color = pick(GLOW[kind]); p.stLife = p.stFull = life || 6; glows++; }
 }
 function burst(kind, x, y, r, n) {
-    for (var i = 0; i < n; i++) { glow(kind, x + rnd(-r, r), y + rnd(-r, r), rnd(4, 10)); }
+    n = Math.ceil(n / 2);
+    for (var i = 0; i < n; i++) { glow(kind, x + rnd(-r, r), y + rnd(-r, r), rnd(4, 9)); }
 }
-function beam(kind, a, b) {
+function beam(kind, a, b, life) { // solid glowing line
     var n = Math.ceil(dist(a, b));
-    for (var i = 1; i < n; i += 2) { glow(kind, a.x + (b.x-a.x)*i/n, a.y + (b.y-a.y)*i/n, 3); }
+    for (var i = 1; i < n; i++) { glow(kind, a.x + (b.x-a.x)*i/n, a.y + (b.y-a.y)*i/n, life || 4, true); }
 }
+function bolt(kind, x, y) { // jagged lightning from the sky down to x, y
+    var cx = x + rnd(-8, 8), cy = 1;
+    while (cy < y) {
+        var ny = Math.min(y, cy + rnd(4, 8)), nx = ny >= y ? x : cx + Math.round((x - cx) * 0.3) + rnd(-4, 4);
+        beam(kind, { x: cx, y: cy - 1 }, { x: nx, y: ny }, 7);
+        cx = nx; cy = ny;
+    }
+}
+var waves = []; // expanding shockwaves
+function wave(kind, x, y, max, speed) { waves.push({ kind: kind, x: x, y: y, r: 1, max: max, speed: speed || 1 }); }
+runEveryTick(function () {
+    glows = 0;
+    for (var i = 0; i < currentPixels.length; i++) { if (currentPixels[i].element === "st_fx" && !currentPixels[i].del) { glows++; } }
+    waves = waves.filter(function (w) {
+        for (var a = 0; a < 6.28; a += 0.9 / w.r) { glow(w.kind, w.x + Math.cos(a)*w.r, w.y + Math.sin(a)*w.r, 3, true); }
+        w.r += w.speed;
+        return w.r <= w.max;
+    });
+    director();
+});
 elements.st_fx = {
-    name: "glow", color: "#ffffff", behavior: STILL, category: CAT, state: "gas", density: 0.01,
+    name: "glow", color: "#ffffff", behavior: STILL, category: CAT, state: "gas", density: 0.01, glow: true,
     hidden: true, excludeRandom: true, movable: true,
     tick: function (p) {
         p.stLife = (p.stLife === undefined ? 6 : p.stLife) - 1;
-        if (p.stLife <= 0) { deletePixel(p.x, p.y); }
+        if (p.stLife <= 0) { deletePixel(p.x, p.y); return; }
+        p.alpha = Math.max(0.15, p.stLife / (p.stFull || 6)); // fade out smoothly
     }
 };
 
@@ -157,7 +181,11 @@ function become(p, el) { // transform a whole character into something else
 function kill(p) {
     var d = DEFS[p.element];
     if (d && d.onDeath) { d.onDeath(p); }
-    if (!p.del) { become(p, d && d.remains ? d.remains : "blood"); }
+    if (p.del) { return; }
+    var h = headOf(p);
+    burst(d && d.side === "evil" ? "shadow" : "red", p.x, p.y - 1, 1, 8); // a puff, no pile of leftovers
+    if (h) { deletePixel(h.x, h.y); }
+    deletePixel(p.x, p.y);
 }
 // Returns true if p was a character
 function hurt(p, dmg, type, from) {
@@ -170,7 +198,7 @@ function hurt(p, dmg, type, from) {
     if (p.stName !== p.element) { setup(p, d); }
     if (type === "fire") { dmg *= d.fireWeak || 1; }
     p.stHp -= dmg;
-    glow("hit", p.x + rnd(-1, 1), p.y - rnd(0, 2), 3);
+    if (chance(0.4)) { glow("hit", p.x + pick([-1, 1]), p.y - rnd(0, 1), 3); }
     if (p.stHp <= 0) { kill(p); }
     return true;
 }
@@ -229,12 +257,12 @@ var SHOTS = {
     bullet:  { color: "rgb(255,230,130)", speed: 4, dmg: 11 },
     pellet:  { color: "rgb(255,210,100)", speed: 3, dmg: 7 },
     flame:   { color: "rgb(255,130,20)", speed: 2, dmg: 4, type: "fire", life: 9, trail: "fire",
-               hit: function (s) { if (chance(0.25)) { make("fire", s.x, s.y); } } },
+               hit: function (s) { if (chance(0.05)) { make("fire", s.x, s.y); } } },
     molotov: { color: "rgb(90,200,90)", speed: 1, dmg: 6, type: "fire", trail: "fire", boom: true,
                hit: function (s) {
                    blast(s.x, s.y, 5, 14, "fire", null, s.stSide);
-                   burst("fire", s.x, s.y, 4, 16);
-                   for (var i = 0; i < 9; i++) { make("fire", s.x + rnd(-3, 3), s.y + rnd(-2, 1)); }
+                   wave("fire", s.x, s.y, 6);
+                   for (var i = 0; i < 4; i++) { make("fire", s.x + rnd(-3, 3), s.y + rnd(-2, 1)); }
                } },
     note:    { color: "rgb(255,60,200)", speed: 1, dmg: 7, trail: "music",
                hit: function (s, t) { if (t) { stun(t, 25); } } },
@@ -288,7 +316,8 @@ function setup(p, d) {
     p.stName = p.element;
     p.stMax = p.stHp = Math.round(d.hp * S.hpScale);
     p.stCd = {};
-    ["stHead","stNoHead","stStun","stFling","stCurse","stBuff"].forEach(function (k) { delete p[k]; });
+    p.stSpot = rnd(0, 7); // everyone likes a slightly different distance, so they spread out
+    ["stHead","stNoHead","stStun","stFling","stCurse","stBuff","stHold","stSlam"].forEach(function (k) { delete p[k]; });
 }
 // Cooldown: true (and restarts) when the ability is ready
 function ready(p, key, ticks) {
@@ -328,6 +357,21 @@ function charTick(p) {
         if (--f[2] <= 0 || !ok) { delete p.stFling; if (!ok) { hurt(p, 8); } }
         return;
     }
+    // --- held in the air by Eleven, then slammed ---
+    if (p.stHold) {
+        var by = holders.get(p);
+        p.stHold--;
+        if (p.stHold > 20 && pixelTicks % 2 === 0) { move(p, 0, -1); }
+        if (by && !by.del && pixelTicks % 2 === 0) { beam("psychic", { x: by.x, y: by.y - 1 }, p, 3); }
+        if (!by || by.del || p.stHold <= 0) { delete p.stHold; p.stSlam = true; }
+        return;
+    }
+    if (p.stSlam) {
+        for (var k = 0; k < 3; k++) {
+            if (!move(p, 0, 1)) { delete p.stSlam; wave("psychic", p.x, p.y, 4); hurt(p, 22); return; }
+        }
+        return;
+    }
     // --- Vecna's curse ---
     if (p.stCurse) { curseTick(p); return; }
 
@@ -337,7 +381,7 @@ function charTick(p) {
     // --- pick a target ---
     var t = minds.get(p);
     if (!t || t.del || !enemies(d.side, side(t)) || (pixelTicks + p.x) % 12 === 0) {
-        t = nearest(p, d.sight || 30, foeOf(p));
+        t = nearest(p, battle ? 200 : d.sight || 30, foeOf(p));
         minds.set(p, t);
     }
     var gap = t ? dist(p, t) : 999;
@@ -349,15 +393,17 @@ function charTick(p) {
         if (t && scared && gap < 14) { walk(p, -dir || 1); }
         else if (t && d.fly) { move(p, dir, 0); move(p, 0, Math.sign(t.y - (d.hover || 0) - p.y)); if (chance(0.3)) { move(p, rnd(-1, 1), rnd(-1, 1)); } }
         else if (t && d.keep) {
-            if (gap < d.keep * 0.5) { walk(p, -dir || 1); }
-            else if (gap > d.keep || !sees(p, t)) { walk(p, dir); }
+            var keep = d.keep + p.stSpot;
+            if (gap < keep * 0.5) { walk(p, -dir || 1); }
+            else if (gap > keep || !sees(p, t)) { walk(p, dir); }
         }
         else if (t) { if (Math.abs(t.x - p.x) > 1 || gap > 2.5) { walk(p, dir); } }
         else if (d.goal && d.goal(p)) { /* walking somewhere special */ }
         else if (d.fly) { move(p, rnd(-1, 1), rnd(-1, 1)); }
         else {
             var pal = d.side === "good" && pixelTicks % 3 === 0 ? nearest(p, 60, friendOf(p)) : null;
-            if (pal && dist(p, pal) > 12) { walk(p, Math.sign(pal.x - p.x)); }
+            if (pal && dist(p, pal) < 3) { walk(p, Math.sign(p.x - pal.x) || pick([-1, 1])); }
+            else if (pal && dist(p, pal) > 12) { walk(p, Math.sign(pal.x - p.x)); }
             else if (chance(0.25)) { walk(p, pick([-1, 1])); }
         }
     }
@@ -365,8 +411,7 @@ function charTick(p) {
     // --- fight ---
     if (t && d.melee && gap <= 2.9 && ready(p, "melee", (d.meleeTime || 14) * 1.7)) {
         hurt(t, d.melee, null, p);
-        burst("hit", t.x, t.y, 1, 2);
-        if (d.onHit && !t.del) { d.onHit(p, t); }
+                if (d.onHit && !t.del) { d.onHit(p, t); }
     }
     if (d.act && !p.del && DEFS[p.element] === d) { d.act(p, t && !t.del ? t : null, gap); }
 }
@@ -397,7 +442,7 @@ function addChar(name, d) {
 addChar("eleven", {
     side: "good", hp: 150, brave: true, keep: 13, speed: 0.35,
     head: ["#6b4a35","#5e402d"], color: ["#e59bb0","#d98aa2"],
-    desc: "Throws monsters with her mind, unleashes a huge blast when swarmed, and seals gates",
+    desc: "Lifts monsters and slams them down, duels Vecna mind to mind, blasts everything when swarmed, and seals gates",
     goal: function (p) { // no enemies around: go find a gate
         var g = roster().gates.filter(function (g) { return !g.del; }).sort(function (a, b) { return dist(p, a) - dist(p, b); })[0];
         if (!g) { return false; }
@@ -417,24 +462,37 @@ addChar("eleven", {
         if (!t) { if (pixelTicks % 40 === 0) { heal(p, 2); } return; }
         var close = within(p, 14, foeOf(p));
         if ((close.length >= 4 || p.stHp < p.stMax * 0.35) && close.length && ready(p, "scream", 420)) {
-            for (var r = 3; r <= 14; r += 3) { ring("psychic", p.x, p.y, r, 4 + r); }
+            wave("psychic", p.x, p.y, 16, 1.5);
             close.forEach(function (q) { hurt(q, 30, null, p); if (!q.del) { fling(q, q.x - p.x, -1, 9); } });
             return;
         }
-        if (gap < 22 && ready(p, "throw", 26)) {
-            beam("psychic", { x: p.x, y: p.y - 1 }, t);
-            hurt(t, 12, null, p);
-            if (!t.del) { fling(t, t.x - p.x, -1, 7); }
+        if (t.element === "vecna" && gap < 26) { // mind vs mind
+            if (ready(p, "clash", 200)) { p.stClash = 40; }
+            if (p.stClash > 0) {
+                p.stClash--;
+                var a = { x: p.x, y: p.y - 1 }, b = { x: t.x, y: t.y - 1 }, m = 0.5 + Math.sin(pixelTicks * 0.2) * 0.2;
+                var mid = { x: a.x + (b.x - a.x) * m, y: Math.max(4, a.y + (b.y - a.y) * m - 12) }; // beams meet above the crowd
+                beam("psychic", a, mid, 3); beam("red", b, mid, 3);
+                for (var c = 0; c < 4; c++) { glow("hit", mid.x + rnd(-1, 1), mid.y + rnd(-1, 1), 3, true); }
+                if (p.stClash % 8 === 0) { hurt(t, 7, null, p); hurt(p, 3); }
+                if (p.stClash === 0) { wave("psychic", mid.x, mid.y, 10, 1.5); }
+                return;
+            }
+        }
+        if (gap < 24 && ready(p, "power", 60)) {
+            if (DEFS[t.element].boss) { beam("psychic", { x: p.x, y: p.y - 1 }, t); hurt(t, 14, null, p); }
+            else if (chance(0.65)) { t.stHold = 34; delete t.stFling; holders.set(t, p); } // lift and slam
+            else { beam("psychic", { x: p.x, y: p.y - 1 }, t); hurt(t, 12, null, p); if (!t.del) { fling(t, t.x - p.x, -1, 9); } }
         }
     }
 });
 addChar("mike", {
     side: "good", hp: 65, melee: 7, speed: 0.35,
-    head: ["#1d1a1a","#262020"], color: ["#3f5f8a","#38557c"],
+    head: ["#5a4a48","#504240"], color: ["#3f5f8a","#38557c"],
     desc: "The party leader. Rallies nearby friends so they hit 40% harder",
     act: function (p, t) {
         if (t && ready(p, "rally", 160)) {
-            ring("heal", p.x, p.y, 5, 6);
+            wave("heal", p.x, p.y, 5);
             within(p, 14, friendOf(p)).concat([p]).forEach(function (q) { q.stBuff = pixelTicks + 120; heal(q, 5); });
         }
     }
@@ -452,7 +510,7 @@ addChar("dustin", {
 });
 addChar("lucas", {
     side: "good", hp: 70, melee: 7, keep: 12, speed: 0.38,
-    head: ["#2b1d16","#33231a"], color: ["#8a7a3c","#c9a53c"],
+    head: ["#6a4632","#5e3e2c"], color: ["#8a7a3c","#c9a53c"],
     desc: "Deadly accurate with the wrist rocket",
     act: function (p, t, gap) { if (t && gap < 24 && sees(p, t) && ready(p, "shot", 18)) { shoot(p, t, "rock", 0.08); } }
 });
@@ -462,7 +520,7 @@ addChar("will", {
     desc: "Feels the hive mind. Scrambles it to freeze every nearby monster",
     act: function (p, t) {
         if (t && side(t) === "evil" && ready(p, "sense", 200)) {
-            ring("shadow", p.x, p.y, 4, 6); ring("psychic", p.x, p.y, 9, 8);
+            wave("shadow", p.x, p.y, 12);
             within(p, 15, function (q) { return side(q) === "evil"; }).forEach(function (q) { stun(q, DEFS[q.element].boss ? 15 : 50); });
         }
     }
@@ -474,9 +532,13 @@ addChar("max", {
 });
 addChar("steve", {
     side: "good", hp: 110, melee: 17, meleeTime: 16, speed: 0.42, brave: true,
-    head: ["#4a3020","#573a27"], color: ["#3a4f7a","#8a2f2f"],
+    head: ["#4a3020","#573a27"], color: ["#4a7ae0","#426cd0"],
     desc: "Nail bat. Hits like a truck and knocks monsters back",
-    onHit: function (p, t) { if (chance(0.5)) { fling(t, t.x - p.x, 0, 3); } }
+    onHit: function (p, t) {
+        if (!chance(0.35)) { return; }
+        wave("hit", p.x, p.y, 3); // full spin: hits everyone around him
+        within(p, 4, foeOf(p)).forEach(function (q) { hurt(q, 8, null, p); if (!q.del) { fling(q, q.x - p.x, 0, 4); } });
+    }
 });
 addChar("robin", {
     side: "good", hp: 65, melee: 5, keep: 13, speed: 0.36,
@@ -492,7 +554,7 @@ addChar("nancy", {
 });
 addChar("jonathan", {
     side: "good", hp: 70, melee: 9, speed: 0.36,
-    head: ["#6a5030","#5c4529"], color: ["#4a4a52","#3e3e46"],
+    head: ["#6a5030","#5c4529"], color: ["#8a8a9a","#7a7a8a"],
     desc: "His camera flash blinds everything in front of him",
     act: function (p, t, gap) {
         if (t && gap < 9 && ready(p, "flash", 120)) {
@@ -525,19 +587,19 @@ addChar("joyce", {
 });
 addChar("eddie", {
     side: "good", hp: 75, keep: 12, melee: 6, speed: 0.34, music: true, brave: true,
-    head: ["#2b1d15","#35241a"], color: ["#1c1c20","#3a3a44"],
+    head: ["#6a4a38","#5e4030"], color: ["#d03050","#c02848"],
     desc: "Shreds a guitar solo that stuns monsters and blocks Vecna's curse",
     act: function (p, t, gap) {
         if (!t) { return; }
         if (gap < 22 && ready(p, "note", 24)) { shoot(p, t, "note", 0.2); }
         if (ready(p, "solo", 320)) {
-            for (var r = 3; r <= 12; r += 3) { ring("music", p.x, p.y, r, 5 + r); }
+            wave("music", p.x, p.y - 1, 6); wave("music", p.x, p.y - 1, 14, 1.4);
             within(p, 14, foeOf(p)).forEach(function (q) { hurt(q, q.element === "demobat" ? 20 : 8, null, p); if (!q.del) { stun(q, 45); } });
         }
     }
 });
 addChar("dart", {
-    side: "good", hp: 40, melee: 11, meleeTime: 10, speed: 0.7, brave: true, remains: "slime",
+    side: "good", hp: 40, melee: 11, meleeTime: 10, speed: 0.7, brave: true,
     color: ["#7a8a5a","#c9b84a"],
     desc: "A tamed demodog. Fights for the party, loves nougat"
 });
@@ -549,8 +611,8 @@ function evilCount() { return roster().evil; }
 function eat(p, t) { if (side(t) === "civ" || !t.stHp) { return; } heal(p, 3); }
 
 addChar("demogorgon", {
-    side: "evil", hp: 110, melee: 18, meleeTime: 20, speed: 0.45, sight: 40, fireWeak: 3, remains: "slime",
-    head: ["#a3485a","#8a3a4a"], color: ["#5f5248","#6e6055"],
+    side: "evil", hp: 110, melee: 18, meleeTime: 20, speed: 0.45, sight: 40, fireWeak: 3,
+    head: ["#ff5a78","#f04a68"], color: ["#b09a86","#a08a76"],
     desc: "Leaps at its prey and heals by feeding. Very weak to fire",
     onHit: eat,
     act: function (p, t, gap) {
@@ -559,26 +621,30 @@ addChar("demogorgon", {
     }
 });
 addChar("demodog", {
-    side: "evil", hp: 28, melee: 8, meleeTime: 12, speed: 0.7, fireWeak: 3, remains: "slime",
-    color: ["#4f463e","#5e534a","#6a3f45"],
+    side: "evil", hp: 28, melee: 8, meleeTime: 12, speed: 0.7, fireWeak: 3,
+    color: ["#9a7f68","#a88c74"],
     desc: "Fast pack hunter. Dustin can tame it"
 });
 addChar("demobat", {
-    side: "evil", hp: 10, melee: 4, meleeTime: 12, speed: 0.8, fly: true, fireWeak: 3, remains: "blood",
-    color: ["#3a2f3a","#4a3a48"],
+    side: "evil", hp: 10, melee: 4, meleeTime: 12, speed: 0.8, fly: true, fireWeak: 3,
+    color: ["#8a5f86","#9a6c94"],
     desc: "Flies in swarms and drains health",
     onHit: eat
 });
 addChar("vecna", {
-    side: "evil", hp: 180, boss: true, melee: 16, keep: 14, speed: 0.22, sight: 50, fireWeak: 2, remains: "ash",
-    head: ["#8a5a58","#7a4c4b"], color: ["#5a2f33","#6b3a3d"],
-    desc: "Curses heroes one by one. Each curse that finishes opens a new gate. Music breaks it",
+    side: "evil", hp: 380, boss: true, melee: 16, keep: 14, speed: 0.22, sight: 50, fireWeak: 2,
+    head: ["#e08a80","#d07a72"], color: ["#a02838","#b03242"],
+    desc: "Calls red lightning and curses heroes one by one. Each curse that finishes opens a new gate. Music breaks it",
     act: function (p, t, gap) {
-        if (chance(0.08)) { glow("red", p.x + rnd(-2, 2), p.y - rnd(0, 3)); }
         if (t && gap < 26 && ready(p, "vine", 40)) { shoot(p, t, "vine", 0.1); }
         if (t && gap < 9 && ready(p, "push", 130)) {
-            ring("red", p.x, p.y, 5, 7);
+            wave("red", p.x, p.y, 9, 1.5);
             within(p, 10, foeOf(p)).forEach(function (q) { hurt(q, 8, null, p); if (!q.del) { fling(q, q.x - p.x, -1, 6); } });
+        }
+        if (t && ready(p, "storm", 170)) { // red lightning
+            var z = pick(within(p, 60, foeOf(p)).concat([t]));
+            bolt("red", z.x, z.y); wave("red", z.x, z.y, 5);
+            blast(z.x, z.y, 4, 14, null, p, "evil");
         }
         if (ready(p, "curse", 420)) {
             var v = within(p, 60, function (q) {
@@ -588,7 +654,9 @@ addChar("vecna", {
             if (v) { v.stCurse = S.curseTime; }
         }
     },
-    onDeath: function (p) { for (var r = 2; r <= 10; r += 2) { ring("red", p.x, p.y, r, 5 + r); } }
+    onDeath: function (p) { wave("red", p.x, p.y, 24, 1.5); wave("red", p.x, p.y, 14);
+        roster().gates.forEach(function (g) { g.stHp = 0; }); // his gates die with him
+        }
 });
 function musicNear(p) {
     if (nearest(p, 9, function (q) { return DEFS[q.element] && DEFS[q.element].music; })) { return true; }
@@ -600,7 +668,7 @@ function musicNear(p) {
 function curseTick(p) {
     p.stCurse--;
     if (p.stCurse > S.curseTime - 6) { move(p, 0, -1); } // lifted off the ground
-    if (chance(0.5)) { glow("red", p.x + rnd(-2, 2), p.y + rnd(-3, 2), 5); }
+    if (p.stCurse % 25 === 0) { wave("red", p.x, p.y, 4, 0.7); } // the clock is ticking
     if (pixelTicks % 5 === 0) {
         var saved = musicNear(p);
         var vecna = roster().list.some(function (q) { return !q.del && q.element === "vecna"; });
@@ -613,29 +681,29 @@ function curseTick(p) {
     if (p.stCurse <= 0) {
         var x = p.x, y = p.y;
         kill(p);
-        burst("red", x, y, 4, 16);
+        wave("red", x, y, 12, 1.2);
         if (roster().gates.length < S.maxGates) { make("st_gate", x, y - 1); }
     }
 }
 addChar("mind_flayer", {
-    side: "evil", hp: 170, boss: true, melee: 14, fly: true, hover: 9, speed: 0.2, sight: 70, fireWeak: 2, remains: "smoke",
-    head: ["#1a1622","#241e30"], color: ["#120f18","#1c1726"],
+    side: "evil", hp: 240, boss: true, melee: 14, fly: true, hover: 9, speed: 0.2, sight: 70, fireWeak: 2,
+    head: ["#9a70e8","#8a60d8"], color: ["#6a48b0","#5a3c98"],
     desc: "A living storm. Sends out shadow that takes over people",
     act: function (p, t, gap) {
         var a = pixelTicks * 0.35; // swirling storm cloud
-        for (var i = 0; i < 5; i++) { var r = 1.5 + i * 0.9; glow("shadow", p.x + Math.cos(a + i*1.25)*r*1.5, p.y + Math.sin(a + i*1.25)*r, 7); }
-        if (ready(p, "shadow", 45)) { for (var j = 0; j < 3; j++) { make("shadow_particle", p.x + rnd(-3, 3), p.y + rnd(1, 3)); } }
+        for (var i = 0; i < 3; i++) { glow("shadow", p.x + Math.cos(a + i*2.1)*4, p.y + Math.sin(a + i*2.1)*2.5, 6, true); }
+        if (ready(p, "shadow", 80)) { for (var j = 0; j < 2; j++) { make("shadow_particle", p.x + rnd(-3, 3), p.y + rnd(1, 3)); } }
         if (t && gap < 16 && ready(p, "strike", 60)) { beam("shadow", p, t); hurt(t, 10, null, p); }
     },
-    onDeath: function (p) { burst("shadow", p.x, p.y, 7, 40); }
+    onDeath: function (p) { wave("shadow", p.x, p.y, 26, 1.5); burst("shadow", p.x, p.y, 7, 30); }
 });
 addChar("flayed", {
-    side: "evil", hp: 32, melee: 7, speed: 0.35, fireWeak: 2, remains: "slime",
-    head: ["#8a7f86","#7a7078"], color: ["#4a4550","#5a5462"],
+    side: "evil", hp: 32, melee: 7, speed: 0.35, fireWeak: 2,
+    head: ["#8a7f86","#7a7078"], color: ["#6a6090","#7a70a0"],
     desc: "A person controlled by the Mind Flayer"
 });
 addChar("billy", {
-    side: "evil", hp: 95, melee: 15, meleeTime: 15, speed: 0.45, fireWeak: 2, remains: "slime",
+    side: "evil", hp: 130, melee: 15, meleeTime: 15, speed: 0.45, fireWeak: 2,
     head: ["#b8924a","#a8843f"], color: ["#8a2f2f","#7a2828"],
     desc: "Flayed and furious. Throws people across the room",
     onHit: function (p, t) { fling(t, t.x - p.x, -1, 5); }
@@ -651,8 +719,8 @@ addChar("soviet_soldier", {
 // THE UPSIDE DOWN
 // ============================================================
 elements.shadow_particle = {
-    name: "shadow particle", color: ["#1a1622","#2a2436","#0f0c14"], behavior: STILL, category: CAT, state: "gas", density: 1,
-    movable: true, excludeRandom: true,
+    name: "shadow particle", color: ["#8a5fd0","#6a48b0"], behavior: STILL, category: CAT, state: "gas", density: 1,
+    movable: true, hidden: true, excludeRandom: true,
     desc: "Possesses ordinary people and badly wounded heroes. Burns away in fire",
     tick: function (p) {
         p.stLife = (p.stLife === undefined ? 320 : p.stLife) - 1;
@@ -700,7 +768,7 @@ elements.hive_vine = {
     tick: function (p) {
         var gen = p.stGen || 0;
         if (gen < S.vineReach && chance(0.006)) { creep(p); }
-        if (chance(0.0008)) { make("upside_down_spore", p.x, p.y - 1); }
+        if (chance(0.0002)) { make("upside_down_spore", p.x, p.y - 1); }
         if (gen > 0 && chance(0.01) && !roster().hive) { changePixel(p, "ash"); return; }
         if (chance(0.03)) {
             var b = bodyOf(at(p.x + rnd(-1, 1), p.y - 1));
@@ -714,12 +782,12 @@ elements.upside_down = {
     desc: "The other side leaking in. Endlessly grows vines and spores",
     tick: function (p) {
         if (chance(0.02)) { creep(p); }
-        if (chance(0.004)) { make("upside_down_spore", p.x + rnd(-1, 1), p.y - 1); }
+        if (chance(0.001)) { make("upside_down_spore", p.x + rnd(-1, 1), p.y - 1); }
     }
 };
 elements.upside_down_spore = {
     name: "upside down spore", color: ["#aab4c4","#c4ccd8","#8a94a6"], behavior: STILL, category: CAT, state: "gas", density: 0.5,
-    movable: true, excludeRandom: true, desc: "Floating ash from the other side. Harmless, very creepy",
+    movable: true, hidden: true, excludeRandom: true, desc: "Floating ash from the other side. Harmless, very creepy",
     tick: function (p) {
         p.stLife = (p.stLife === undefined ? rnd(150, 350) : p.stLife) - 1;
         if (p.stLife <= 0) { deletePixel(p.x, p.y); return; }
@@ -744,12 +812,12 @@ elements.st_gate = {
     tick: function (p) {
         if (p.stHp === undefined) { p.stHp = 150; }
         if (p.stHp <= 0) {
-            for (var r = 2; r <= 8; r += 2) { ring("psychic", p.x, p.y, r, 4 + r); }
+            wave("psychic", p.x, p.y, 14, 1.3);
             deletePixel(p.x, p.y);
             return;
         }
-        if (chance(0.2)) { glow("red", p.x + rnd(-3, 3), p.y + rnd(-4, 4), 6); }
-        if (chance(0.03)) { make("upside_down_spore", p.x + rnd(-4, 4), p.y + rnd(-4, 4)); }
+        if (pixelTicks % 45 === 0) { wave("red", p.x, p.y, 5, 0.6); } // slow heartbeat
+        if (chance(0.008)) { make("upside_down_spore", p.x + rnd(-4, 4), p.y + rnd(-4, 4)); }
         p.stTimer = (p.stTimer || 0) + 1;
         if (p.stTimer >= S.gateSpawnTime) {
             p.stTimer = 0;
@@ -760,7 +828,7 @@ elements.st_gate = {
             }
         }
         // Root vines into the nearest ground
-        if (chance(0.01)) {
+        if (chance(0.004)) {
             for (var d = 1; d < 14; d++) {
                 var x = p.x + rnd(-1, 1), q = at(x, p.y + d);
                 if (q && !soft(q) && !bodyOf(q) && !KEEP[q.element] && !elements[q.element].stOwner) { var v = make("hive_vine", x, p.y + d - 1); if (v) { v.stGen = 1; } break; }
@@ -820,32 +888,67 @@ elements.eggo = {
 };
 
 // ============================================================
-// HAWKINS BATTLE - place one pixel, get a war
+// HAWKINS BATTLE - place one pixel, survive 5 waves
 // ============================================================
+var battle = null;
+var TEAM = ["eleven","steve","hopper","nancy","dustin","lucas","max","eddie"];
+var WAVES = [
+    ["The demodogs are coming", ["demodog","demodog","demodog","demodog"]],
+    ["Demogorgon!", ["demogorgon","demogorgon","demobat","demobat","demobat"]],
+    ["The flayed", ["billy","flayed","flayed","flayed","demogorgon"]],
+    ["The Mind Flayer", ["mind_flayer","demodog","demodog","demodog"]],
+    ["VECNA", ["vecna","st_gate","demogorgon","demogorgon"]]
+];
+function drop(el, x, y) { // find open space near x, y
+    x = Math.max(3, Math.min(width - 3, Math.round(x)));
+    for (var i = 0; i < 40; i++) {
+        var nx = x + (i % 2 ? -1 : 1) * (i >> 2), ny = y - (i % 4);
+        if (free(nx, ny) && free(nx, ny - 1)) { return make(el, nx, ny); }
+    }
+}
+function director() {
+    if (!battle) { return; }
+    var b = battle;
+    if (pixelTicks < b.last) { battle = null; return; } // the screen was reset
+    b.last = pixelTicks;
+    if (pixelTicks % 10 !== 0) { return; }
+    var heroes = 0, foes = 0;
+    currentPixels.forEach(function (p) {
+        if (p.del) { return; }
+        if (side(p) === "good") { heroes++; } else if (side(p) === "evil" || p.element === "st_gate") { foes++; }
+    });
+    if (!heroes) { logMessage("Hawkins has fallen"); wave("red", b.x, b.y, 45, 1.5); battle = null; return; }
+    if (foes) { b.rest = pixelTicks + 70; return; } // short breather after each wave
+    if (pixelTicks < b.rest) { return; }
+    if (b.n > 0) {
+        roster().list.forEach(function (p) { if (!p.del && side(p) === "good" && p.stMax) { heal(p, p.stMax * S.heroHeal); } });
+    }
+    if (b.n >= WAVES.length) {
+        logMessage("Hawkins is safe!");
+        ["psychic","music","heal"].forEach(function (k, i) { wave(k, b.x + (i - 1) * 24, Math.max(12, b.y - 22), 14 + i * 3); });
+        battle = null;
+        return;
+    }
+    var w = WAVES[b.n++], x = b.x + 24, gap = Math.max(3, Math.min(8, (width - x - 6) / w[1].length));
+    logMessage("Wave " + b.n + ": " + w[0]);
+    w[1].forEach(function (el, i) {
+        var high = el === "demobat" ? 14 : el === "mind_flayer" ? 20 : el === "st_gate" ? 8 : 0;
+        var p = drop(el, el === "st_gate" ? width - 8 : x + i * gap, Math.max(5, b.y - high));
+        if (p) { wave(el === "vecna" ? "red" : "shadow", p.x, p.y, 5); }
+    });
+    if (b.n === WAVES.length) { bolt("red", x, b.y); }
+}
 elements.hawkins_battle = {
-    name: "hawkins battle", color: ["#ff2a2a","#1a1622","#3a6aa8"], behavior: STILL, category: CAT, state: "solid", density: 1000,
-    excludeRandom: true, desc: "Heroes on the left, monsters on the right. Place it just above a floor",
+    name: "hawkins battle", color: ["#ff2a2a","#d01a2a"], behavior: STILL, category: CAT, state: "solid", density: 1000,
+    excludeRandom: true, desc: "Eight heroes against five waves of monsters. Place it above a floor, near the middle",
     tick: function (p) {
-        var cy = p.y, w = width, cx = p.x;
-        deletePixel(p.x, p.y);
-        function drop(el, x, y) {
-            x = Math.max(2, Math.min(w - 2, Math.round(x)));
-            for (var i = 0; i < 14; i++) { // slide up or sideways until there's room for head + body
-                var nx = x + (i % 2 ? -1 : 1) * (i >> 2), ny = y - (i % 4);
-                if (free(nx, ny) && free(nx, ny - 1)) { return make(el, nx, ny); }
-            }
-        }
-        var team = ["eleven","steve","hopper","nancy","mike","max","lucas","dustin","robin","will","eddie","joyce","jonathan"];
-        var gap = Math.max(2, Math.min(4, (cx - 6) / team.length));
-        team.forEach(function (n, i) { drop(n, cx - 8 - i * gap, cy); });
-        for (var c = -2; c <= 2; c++) { drop("human", cx + c * 2, cy); }
-        var foes = ["demogorgon","demodog","demodog","billy","demodog","flayed","demodog","demogorgon","flayed","vecna"];
-        gap = Math.max(2, Math.min(4, (w - cx - 14) / foes.length));
-        foes.forEach(function (n, i) { drop(n, cx + 12 + i * gap, cy); });
-        for (var b = 0; b < 6; b++) { drop("demobat", cx + 12 + b * 3, cy - 12); }
-        drop("mind_flayer", cx + 24, Math.max(8, cy - 22));
-        make("st_gate", Math.min(w - 5, cx + 34), cy - 7);
-        for (var r = 2; r < 9; r += 2) { ring("red", cx, cy, r, 5 + r); }
+        var x = p.x, y = p.y;
+        deletePixel(x, y);
+        if (battle && pixelTicks >= battle.last) { return; } // one battle at a time
+        var gap = Math.max(2, Math.min(5, (x - 4) / TEAM.length));
+        TEAM.forEach(function (n, i) { drop(n, x - i * gap, y); });
+        battle = { x: x, y: y, n: 0, rest: pixelTicks + 50, last: pixelTicks };
+        wave("psychic", x, y, 8);
     }
 };
 
